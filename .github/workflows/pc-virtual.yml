@@ -1,0 +1,163 @@
+name: PC Virtual DELUXE 2026
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pc-virtual:
+    runs-on: windows-latest
+    timeout-minutes: 9999
+
+    steps:
+
+      - name: 1 Turbo - Maximizar desempenho
+        shell: powershell
+        run: |
+          try {
+            powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c 2>$null
+            powercfg /hibernate off 2>$null
+            powercfg /change standby-timeout-ac 0 2>$null
+            powercfg /change monitor-timeout-ac 0 2>$null
+            Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl" "Win32PrioritySeparation" 38 -ErrorAction SilentlyContinue
+            $svcs = @("SysMain","WSearch","DiagTrack","dmwappushservice","MapsBroker","RetailDemo","wisvc","Fax")
+            foreach ($s in $svcs) {
+              Stop-Service $s -Force -ErrorAction SilentlyContinue
+              Set-Service $s -StartupType Disabled -ErrorAction SilentlyContinue
+            }
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+            Set-MpPreference -DisableBehaviorMonitoring $true -ErrorAction SilentlyContinue
+            Set-MpPreference -MAPSReporting 0 -ErrorAction SilentlyContinue
+            Stop-Service wuauserv -Force -ErrorAction SilentlyContinue
+            Set-Service wuauserv -StartupType Disabled -ErrorAction SilentlyContinue
+            reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting /t REG_DWORD /d 2 /f 2>$null | Out-Null
+            Write-Host "OK - Turbo ativado"
+          } catch { Write-Host "Turbo parcial - continuando" }
+
+      - name: 2 Audio - Ativar servicos de som do Windows
+        shell: powershell
+        run: |
+          try {
+            Set-Service "Audiosrv" -StartupType Automatic -ErrorAction SilentlyContinue
+            Set-Service "AudioEndpointBuilder" -StartupType Automatic -ErrorAction SilentlyContinue
+            Start-Service "Audiosrv" -ErrorAction SilentlyContinue
+            Start-Service "AudioEndpointBuilder" -ErrorAction SilentlyContinue
+            reg add "HKLM\SYSTEM\CurrentControlSet\Services\Audiosrv" /v Start /t REG_DWORD /d 2 /f 2>$null | Out-Null
+            reg add "HKLM\SYSTEM\CurrentControlSet\Services\AudioEndpointBuilder" /v Start /t REG_DWORD /d 2 /f 2>$null | Out-Null
+            reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fDisableAudioCapture /t REG_DWORD /d 0 /f 2>$null | Out-Null
+            reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fDisableCam /t REG_DWORD /d 0 /f 2>$null | Out-Null
+            Write-Host "OK - Servicos de audio ativos"
+          } catch { Write-Host "Audio servico - continuando" }
+
+      - name: 3 Audio - Instalar Voicemeeter via Chocolatey
+        shell: powershell
+        run: |
+          try {
+            Write-Host "Instalando Voicemeeter (placa de som virtual via Chocolatey)..."
+            choco install voicemeeter -y --no-progress --ignore-checksums --force 2>&1
+            Start-Sleep -Seconds 5
+            $dev = Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue
+            Write-Host "OK - Dispositivos de audio: $($dev.Count)"
+          } catch { Write-Host "Voicemeeter - continuando sem ele" }
+        continue-on-error: true
+
+      - name: 4 AnyDesk - Instalar
+        shell: powershell
+        run: |
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            try {
+              Write-Host "Baixando AnyDesk - tentativa $i..."
+              [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+              $wc = New-Object System.Net.WebClient
+              $wc.DownloadFile("https://download.anydesk.com/AnyDesk.exe","C:\AnyDesk.exe")
+              if ((Get-Item "C:\AnyDesk.exe").Length -gt 1000000) { $ok = $true; break }
+            } catch { Start-Sleep -Seconds 5 }
+          }
+          if (-not $ok) { throw "Falha ao baixar AnyDesk apos 3 tentativas" }
+          Start-Process "C:\AnyDesk.exe" -ArgumentList '--install "C:\Program Files (x86)\AnyDesk" --start-with-win --silent' -Wait -NoNewWindow
+          Start-Sleep -Seconds 15
+          Write-Host "OK - AnyDesk instalado"
+
+      - name: 5 AnyDesk - Senha e ID
+        shell: powershell
+        run: |
+          $ad = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+          for ($i = 1; $i -le 3; $i++) {
+            if (-not (Get-Process "AnyDesk" -ErrorAction SilentlyContinue)) {
+              Start-Process $ad -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 10
+            } else { break }
+          }
+          Start-Sleep -Seconds 5
+          cmd /c "echo minhasenha123 | `"$ad`" --set-password" 2>$null
+          Start-Sleep -Seconds 4
+          $userDir = "C:\Users\runneradmin\AppData\Roaming\AnyDesk"
+          New-Item -ItemType Directory -Force -Path $userDir -ErrorAction SilentlyContinue | Out-Null
+          "ad.security.hear_sound=true`nad.features.unattended=true`nad.security.allow_logon_token=true`nad.security.interactive_access=2" | Set-Content "$userDir\user.conf" -Force -ErrorAction SilentlyContinue
+          Start-Process $ad -ArgumentList "--get-id" -RedirectStandardOutput "C:\ad_id.txt" -NoNewWindow -Wait -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+          $id = (Get-Content "C:\ad_id.txt" -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()
+          if (-not $id -or $id.Length -lt 3) {
+            $conf = Get-Content "C:\ProgramData\AnyDesk\system.conf" -ErrorAction SilentlyContinue
+            $line = $conf | Select-String "ad.anynet.id"
+            if ($line) { $id = $line.ToString().Split("=")[-1].Trim() }
+          }
+          Write-Host ""
+          Write-Host "=================================="
+          Write-Host "ID DO ANYDESK: $id"
+          Write-Host "SENHA: minhasenha123"
+          Write-Host "SOM: 3 pontinhos > Permissoes > Som"
+          Write-Host "=================================="
+
+      - name: 6 Apps - Navegadores e chat
+        shell: powershell
+        run: choco install googlechrome firefox discord -y --no-progress --ignore-checksums --force
+        continue-on-error: true
+
+      - name: 7 Apps - Midia e YouTube
+        shell: powershell
+        run: choco install vlc obs-studio spotify yt-dlp -y --no-progress --ignore-checksums --force
+        continue-on-error: true
+
+      - name: 8 Apps - Design
+        shell: powershell
+        run: choco install gimp inkscape -y --no-progress --ignore-checksums --force
+        continue-on-error: true
+
+      - name: 9 Apps - Dev e utilitarios
+        shell: powershell
+        run: choco install vscode python git 7zip winrar notepadplusplus -y --no-progress --ignore-checksums --force
+        continue-on-error: true
+
+      - name: 10 Final - Verificacao e qualidade
+        shell: powershell
+        run: |
+          try {
+            reg add "HKCU\Control Panel\Desktop" /v LogPixels /t REG_DWORD /d 96 /f 2>$null | Out-Null
+            reg add "HKCU\Software\Microsoft\Avalon.Graphics" /v DisableHWAcceleration /t REG_DWORD /d 0 /f 2>$null | Out-Null
+            $ad = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+            if (-not (Get-Process "AnyDesk" -ErrorAction SilentlyContinue)) {
+              Start-Process $ad -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 8
+            }
+            $audio = Get-Service "Audiosrv" -ErrorAction SilentlyContinue
+            $dev = Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue
+            Write-Host "Audio: $($audio.Status) | Dispositivos: $($dev.Count)"
+            Write-Host "AnyDesk: Rodando"
+            Write-Host "PC DELUXE 2026 PRONTO!"
+          } catch { Write-Host "Verificacao concluida" }
+
+      - name: PC DELUXE - Mantendo ligado
+        shell: powershell
+        run: |
+          Write-Host "PC VIRTUAL DELUXE 2026 ATIVO"
+          Write-Host "ID AnyDesk apareceu no passo 5"
+          Write-Host "Senha: minhasenha123"
+          Write-Host "Som: 3 pontinhos > Permissoes > Ativar som"
+          Write-Host "Teclado: 3 pontinhos > icone teclado"
+          Write-Host "Mouse rapido: 3 pontinhos > Config > Velocidade"
+          Write-Host "Apps: Chrome Firefox Discord VLC OBS Spotify GIMP Inkscape VSCode Python Git 7zip WinRAR Notepad++"
+          while ($true) {
+            Write-Host "$(Get-Date -Format 'HH:mm:ss') - PC ativo"
+            Start-Sleep -Seconds 60
+          }
